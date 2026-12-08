@@ -270,6 +270,7 @@ dialog.wide{max-width:980px}
 .mleg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;margin-top:8px;align-items:center}.mleg .mpin{margin-right:4px}
 .mpop{font:inherit;font-size:14px;line-height:1.6;min-width:200px}.mpop .tag{font-size:12px}
 .ngRow{display:flex;gap:6px;min-width:260px}.ngRow input{flex:1;min-width:0}
+.ngSug{font-size:13px;line-height:1.5}.ngSug:not(:empty){margin-top:6px}.ngOpt{display:flex;gap:6px;align-items:center;margin-top:4px;cursor:default}.ngOpt .tag{font-size:12px;flex:none}.ngOpt button{flex:none}
 .mbtn{display:inline-block;background:var(--navy);color:#fff!important;padding:4px 12px;border-radius:8px;text-decoration:none}
 dialog.mapsheet{max-width:360px;width:calc(100% - 32px);text-align:center}
 dialog.mapsheet .btn,dialog.mapsheet button{display:block;width:100%;margin:8px 0;padding:12px;border-radius:10px;font-size:16px;text-decoration:none;box-sizing:border-box}
@@ -287,7 +288,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-08b</div>
+<div class="ver">版本 2026-12-08c</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -639,17 +640,45 @@ async function viewMap() {
     <div class="mleg"><span><i class="mpin potential"></i>潛在客戶</span><span><i class="mpin formal"></i>正式客戶</span><span><i class="mpin here"></i>我的位置</span><span class="muted">數字圓圈＝這一帶有幾位，放大或點一下會散開</span></div>
     <div id="crmMap" class="crmMap"><p class="muted" style="padding:16px">地圖載入中…</p></div>
     <div id="nearBox" class="hidden"></div>
-    <details id="noGeo" class="hidden" style="margin-top:12px"><summary></summary><div class="tablewrap"><table><thead><tr><th>編號</th><th>客戶名稱</th><th>地址</th><th>原因</th></tr></thead><tbody class="click"></tbody></table></div></details>
+    <details id="noGeo" class="hidden" style="margin-top:12px"><summary></summary>
+      ${isAdmin() ? `<div class="toolbar" style="margin:8px 0"><button type="button" id="ngAuto">🔍 自動找地址（下 20 位）</button><span class="muted" id="ngAutoMsg">用客戶名稱查經濟部公司登記和 Google，按「用這個」就會存檔定位（行號查不到經濟部資料）</span></div>` : ''}
+      <div class="tablewrap"><table><thead><tr><th>編號</th><th>客戶名稱</th><th>地址</th><th>原因</th></tr></thead><tbody class="click"></tbody></table></div></details>
   </div>`;
   $('#mSeg').addEventListener('click', e => { const k = e.target.dataset.k; if (!k) return; st.status = k; $('#mSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); });
   $('#mRegion').addEventListener('change', e => { st.region = e.target.value; draw(); });
   $('#mSales')?.addEventListener('change', e => { st.sales = e.target.value; draw(); });
   $('#noGeo tbody').addEventListener('click', e => {
     if (e.target.closest('.ngSave')) return saveAddr(e.target.closest('tr'));
-    if (e.target.closest('input,button')) return;
+    if (e.target.closest('.ngFind')) return findAddr(e.target.closest('tr'));
+    const use = e.target.closest('.ngUse');
+    if (use) { const tr = use.closest('tr'); tr.querySelector('.ngAddr').value = use.dataset.a; return saveAddr(tr); }
+    if (e.target.closest('input,button,.ngSug')) return;
     const id = e.target.closest('tr')?.dataset.id; if (id) location.hash = '#/customer/' + encodeURIComponent(id);
   });
   $('#noGeo tbody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.ngAddr')) { e.preventDefault(); saveAddr(e.target.closest('tr')); } });
+  // 用客戶名稱找地址（Apps Script 查經濟部公司登記＋Google），列出來讓管理者確認
+  async function findAddr(tr) {
+    const c = customers.get(tr?.dataset.id), box = tr?.querySelector('.ngSug');
+    if (!c || !box) return;
+    box.innerHTML = '<span class="muted">查詢中…</span>';
+    let r;
+    try { r = await callScript('addrLookup', { name: c.name }); }
+    catch (e) { box.innerHTML = `<span class="muted">查詢失敗：${esc(errMsg(e))}</span>`; return; }
+    const seen = new Set(), sug = [...(r.gcis || []).map(x => ({ ...x, src: '經濟部' })), ...(r.google || []).map(x => ({ ...x, src: 'Google' }))]
+      .filter(x => x.addr && !seen.has(x.addr) && seen.add(x.addr));
+    box.innerHTML = (sug.map(x => `<div class="ngOpt"><button type="button" class="small ngUse" data-a="${esc(x.addr)}">用這個</button><span class="tag ${x.src === 'Google' ? 'potential' : 'formal'}">${x.src}</span><span>${esc(x.addr)}${x.name && x.name !== c.name ? `<span class="muted">（${esc(x.name)}）</span>` : ''}</span></div>`).join('')
+      || '<span class="muted">兩邊都找不到，請手動輸入</span>') + (r.gcisErr ? `<div class="muted">經濟部查詢失敗：${esc(r.gcisErr)}</div>` : '');
+    box.dataset.done = '1';
+  }
+  $('#ngAuto')?.addEventListener('click', async e => {
+    const b = e.currentTarget, msg = $('#ngAutoMsg');
+    const rows = [...document.querySelectorAll('#noGeo tbody tr')].filter(tr => { const i = tr.querySelector('.ngAddr'); return i && !i.disabled && !i.value.trim() && !tr.querySelector('.ngSug').dataset.done; }).slice(0, 20);
+    if (!rows.length) return toast('沒有需要找地址的客戶了');
+    $('#noGeo').open = true; b.disabled = true;
+    for (let k = 0; k < rows.length; k++) { if (seq !== mapSeq) return; msg.textContent = `查詢中 ${k + 1}／${rows.length}…`; await findAddr(rows[k]); }
+    b.disabled = false; msg.textContent = `查好 ${rows.length} 位，請逐一確認後按「用這個」；可以再按一次找下 20 位`;
+    rows[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
   // 管理者在列表直接補地址：只換掉地址的第一行，其他行保留；存好馬上定位
   async function saveAddr(tr) {
     const c = customers.get(tr?.dataset.id), inp = tr?.querySelector('.ngAddr'), btn = tr?.querySelector('.ngSave'), cell = tr?.lastElementChild;
@@ -718,9 +747,9 @@ async function viewMap() {
     const ng = $('#noGeo');
     if (keepTable) return drawNear(); // 正在列表裡補地址：不要重畫表格（會清掉還沒存的輸入）
     ng.classList.toggle('hidden', !no.length);
-    ng.querySelector('summary').textContent = `無法定位的客戶（${no.length} 位）${isAdmin() ? '：可以直接在「地址」欄輸入後按 Enter（或「存」），存好會馬上定位' : ''}`;
+    ng.querySelector('summary').textContent = `無法定位的客戶（${no.length} 位）${isAdmin() ? '：可以直接在「地址」欄輸入後按 Enter（或「存」），或按 🔍 自動找地址；存好會馬上定位' : ''}`;
     const why = c => !addr1(c.address) ? '沒有地址' : c.geoStatus === 'notfound' && c.geoAddr === addr1(c.address) ? '地址找不到' : '尚未定位（等系統處理）';
-    ng.querySelector('tbody').innerHTML = no.map(c => `<tr data-id="${esc(c.id)}"><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td><td>${isAdmin() ? `<div class="ngRow"><input class="ngAddr" value="${esc(addr1(c.address))}" placeholder="輸入地址"><button type="button" class="small ngSave">存</button></div>` : esc(addr1(c.address))}</td><td>${why(c)}</td></tr>`).join('');
+    ng.querySelector('tbody').innerHTML = no.map(c => `<tr data-id="${esc(c.id)}"><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td><td>${isAdmin() ? `<div class="ngRow"><input class="ngAddr" value="${esc(addr1(c.address))}" placeholder="輸入地址"><button type="button" class="small ngSave">存</button><button type="button" class="small ghost ngFind" title="用客戶名稱自動找地址">🔍</button></div><div class="ngSug"></div>` : esc(addr1(c.address))}</td><td>${why(c)}</td></tr>`).join('');
     drawNear();
   }
   $('#mLocate').addEventListener('click', () => {
