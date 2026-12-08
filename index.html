@@ -288,7 +288,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-08c</div>
+<div class="ver">版本 2026-12-08d</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -621,7 +621,7 @@ async function geocodeCustomer(id, addr) {
     if (!addr) await updateDoc(ref, { ...stamp, geoStatus: 'noaddr', lat: null, lng: null });
     else {
       let g = null;
-      try { g = await callScript('geocode', { address: addr }); } catch (e) { if (!/找不到/.test(e.message)) return null; } // 連線失敗：留給批次處理
+      try { g = await callScript('geocode', { address: addr }); } catch (e) { if (!/找不到/.test(e.message)) return 'err:' + errMsg(e); } // 連線失敗或次數用完：回傳原因
       await updateDoc(ref, g ? { ...stamp, geoStatus: 'ok', lat: g.lat, lng: g.lng } : { ...stamp, geoStatus: 'notfound', lat: null, lng: null });
       res = g ? 'ok' : 'notfound';
     }
@@ -695,7 +695,7 @@ async function viewMap() {
     const r = await geocodeCustomer(c.id, v);
     if (seq !== mapSeq) return; // 已離開地圖頁
     inp.disabled = btn.disabled = false;
-    cell.innerHTML = r === 'ok' ? '<b style="color:var(--green,#1b873f)">✓ 已放上地圖</b>' : r === 'notfound' ? '地址找不到，請換個寫法' : '已儲存，稍後由系統定位';
+    cell.innerHTML = r === 'ok' ? '<b style="color:var(--green,#1b873f)">✓ 已放上地圖</b>' : r === 'notfound' ? '地址找不到，請換個寫法' : `地址已存，但定位失敗：${esc(String(r || '連線失敗').replace(/^err:/, ''))}<br><span class="muted">可以再按一次「存」重試</span>`;
     if (r === 'ok') tr.style.opacity = .5;
     draw(true);
     const next = tr.nextElementSibling?.querySelector('.ngAddr:not(:disabled)'); if (r === 'ok' && next && document.activeElement === inp) next.focus();
