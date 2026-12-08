@@ -288,7 +288,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-08d</div>
+<div class="ver">版本 2026-12-08e</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -704,7 +704,8 @@ async function viewMap() {
   const box = $('#crmMap'); if (!box || seq !== mapSeq) return; // 載入中已切到別頁或又重畫了一次
   if (crmMap) { crmMap.remove(); crmMap = null; }
   box.innerHTML = '';
-  const map = crmMap = L.map(box).setView(st.view ? st.view.c : [23.7, 120.95], st.view ? st.view.z : 8);
+  // 只能看台灣（含金門、馬祖、澎湖、蘭嶼），不能拖到國外、也不能縮到看見整個亞洲
+  const map = crmMap = L.map(box, { maxBounds: [[21.5, 117.8], [26.6, 122.5]], maxBoundsViscosity: 1, minZoom: 7 }).setView(st.view ? st.view.c : [23.7, 120.95], st.view ? st.view.z : 8);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
   map.on('moveend', () => { st.view = { c: map.getCenter(), z: map.getZoom() }; });
   const layer = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45, spiderfyOnMaxZoom: true });
