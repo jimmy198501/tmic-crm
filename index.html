@@ -263,6 +263,13 @@ select.mst{width:auto;padding:4px 6px;font-size:13px}
 .qstage{overflow:auto;min-width:0;position:sticky;top:80px}
 dialog.wide{max-width:980px}
 @media (max-width:1100px){.qwrap{grid-template-columns:1fr}.qstage{position:static}}
+.crmMap{height:calc(100vh - 300px);min-height:420px;margin-top:10px;border:1px solid var(--line);border-radius:10px;isolation:isolate;background:#eef0f4}
+@media (max-width:640px){.crmMap{height:62vh;min-height:320px}}
+.mpin{display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.35);vertical-align:middle}
+.mpin.potential{background:var(--purple)}.mpin.formal{background:var(--navy)}.mpin.here{background:#1a73e8;width:14px;height:14px;box-shadow:0 0 0 5px rgba(26,115,232,.25)}
+.mleg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;margin-top:8px;align-items:center}.mleg .mpin{margin-right:4px}
+.mpop{font:inherit;font-size:14px;line-height:1.6;min-width:200px}.mpop .tag{font-size:12px}
+.mbtn{display:inline-block;background:var(--navy);color:#fff!important;padding:4px 12px;border-radius:8px;text-decoration:none}
 dialog.mapsheet{max-width:360px;width:calc(100% - 32px);text-align:center}
 dialog.mapsheet .btn,dialog.mapsheet button{display:block;width:100%;margin:8px 0;padding:12px;border-radius:10px;font-size:16px;text-decoration:none;box-sizing:border-box}
 dialog.mapsheet .btn{background:var(--navy);color:#fff}
@@ -279,7 +286,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-07a</div>
+<div class="ver">版本 2026-12-08a</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -548,7 +555,7 @@ async function softRefresh() {
 // ---------------- 路由 ----------------
 function renderNav() {
   const h = location.hash || '#/home';
-  const items = [['#/home', '首頁'], ['#/customers', '客戶'], ['#/records', '紀錄'], ['#/calendar', '行事曆']];
+  const items = [['#/home', '首頁'], ['#/customers', '客戶'], ['#/records', '紀錄'], ['#/calendar', '行事曆'], ['#/map', '地圖']];
   if (isAdmin() || isEngineer()) items.push(['#/line', 'LINE']);
   if (isAdmin()) items.push(['#/users', '人員管理'], ['#/settings', '編號設定'], ['#/import', '資料匯入']);
   $('#nav').innerHTML = items.map(([href, t]) => {
@@ -559,6 +566,7 @@ function renderNav() {
 function route() {
   if (!me) return;
   renderNav();
+  if (crmMap && !(location.hash || '').startsWith('#/map')) { crmMap.remove(); crmMap = null; } // 離開地圖頁：釋放地圖
   const [, page, id] = (location.hash || '#/home').split('/');
   if (page === 'customer' && id) viewCustomer(decodeURIComponent(id));
   else if (page === 'home' || !page) viewHome();
@@ -569,9 +577,136 @@ function route() {
   else if (page === 'settings' && isAdmin()) viewSettings();
   else if (page === 'import' && isAdmin()) viewImport();
   else if (page === 'customers') viewCustomers();
+  else if (page === 'map') viewMap();
   else viewHome();
 }
 window.addEventListener('hashchange', route);
+
+// ---------------- 客戶地圖 ----------------
+// 座標由 Apps Script 依地址第一行轉換（lat、lng、geoAddr、geoStatus）；只用已載入的客戶資料，不多讀 Firestore
+const mapUI = { status: 'all', region: '', sales: '', radius: 5, view: null, here: null };
+let leafletP = null, crmMap = null, mapSeq = 0;
+function loadLeaflet() {
+  if (window.L?.markerClusterGroup) return Promise.resolve();
+  if (leafletP) return leafletP;
+  const cdn = 'https://cdnjs.cloudflare.com/ajax/libs/';
+  ['leaflet/1.9.4/leaflet.css', 'leaflet.markercluster/1.5.3/MarkerCluster.css', 'leaflet.markercluster/1.5.3/MarkerCluster.Default.css'].forEach(p => {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = cdn + p; document.head.appendChild(l);
+  });
+  const js = p => new Promise((ok, bad) => { const s = document.createElement('script'); s.src = cdn + p; s.onload = ok; s.onerror = () => bad(new Error('地圖元件載入失敗')); document.head.appendChild(s); });
+  leafletP = js('leaflet/1.9.4/leaflet.js').then(() => js('leaflet.markercluster/1.5.3/leaflet.markercluster.js')).catch(e => { leafletP = null; throw e; });
+  return leafletP;
+}
+const addr1 = a => String(a || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
+const hasGeo = c => typeof c.lat === 'number' && typeof c.lng === 'number';
+const kmBetween = (a, b) => { // 兩點直線距離（公里）
+  const r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+const telLink = v => { const t = String(v || '').split(/[\/／,，\n]/)[0].trim(); return t ? `<a href="tel:${esc(t.replace(/[^\d+#]/g, ''))}">${esc(v)}</a>` : ''; };
+function mapPopup(c) {
+  return `<div class="mpop"><div><b>${esc(custNo(c))} ${esc(c.name)}</b> <span class="tag ${c.status === 'formal' ? 'formal' : 'potential'}">${c.status === 'formal' ? '正式' : '潛在'}</span></div>
+    ${c.contact ? `<div>聯絡人：${esc(c.contact)}</div>` : ''}${c.phone ? `<div>電話：${telLink(c.phone)}</div>` : ''}${c.mobile ? `<div>手機：${telLink(c.mobile)}</div>` : ''}
+    ${c.salesEmail ? `<div>業務：${esc(salesLabel(c.salesEmail))}</div>` : ''}<div>${mapLink(addr1(c.address))}</div>
+    <div style="margin-top:8px"><a class="mbtn" href="#/customer/${encodeURIComponent(c.id)}">開啟客戶</a></div></div>`;
+}
+// 客戶存檔後更新座標：用 Apps Script 的 geocode（跟 iPhone 開 Apple 地圖同一個）
+async function geocodeCustomer(id, addr) {
+  const ref = doc(db, 'customers', id), stamp = { geoAddr: addr, updatedBy: me.email, updatedAt: serverTimestamp() };
+  try {
+    if (!addr) await updateDoc(ref, { ...stamp, geoStatus: 'noaddr', lat: null, lng: null });
+    else {
+      let g = null;
+      try { g = await callScript('geocode', { address: addr }); } catch (e) { if (!/找不到/.test(e.message)) return; } // 連線失敗：留給批次處理
+      await updateDoc(ref, g ? { ...stamp, geoStatus: 'ok', lat: g.lat, lng: g.lng } : { ...stamp, geoStatus: 'notfound', lat: null, lng: null });
+    }
+    await syncCustomers();
+  } catch (e) { /* 座標更新失敗不影響客戶資料 */ }
+}
+async function viewMap() {
+  const st = mapUI, seq = ++mapSeq;
+  app.innerHTML = `<div class="card"><div class="toolbar"><h1 style="margin:0">客戶地圖</h1>
+      <div class="seg" id="mSeg">${[['all', '全部'], ['potential', '潛在'], ['formal', '正式']].map(([k, t]) => `<button data-k="${k}" class="${st.status === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <select id="mRegion"><option value="">全部區域</option>${REGIONS.map(r => `<option ${st.region === r ? 'selected' : ''}>${r}</option>`).join('')}</select>
+      ${me.role !== 'sales' ? `<select id="mSales"><option value="">全部業務</option>${salesOptions(st.sales)}</select>` : ''}
+      <span class="spacer"></span><button id="mLocate">📍 我的位置</button></div>
+    <div class="muted" id="mCount"></div>
+    <div class="mleg"><span><i class="mpin potential"></i>潛在客戶</span><span><i class="mpin formal"></i>正式客戶</span><span><i class="mpin here"></i>我的位置</span><span class="muted">數字圓圈＝這一帶有幾位，放大或點一下會散開</span></div>
+    <div id="crmMap" class="crmMap"><p class="muted" style="padding:16px">地圖載入中…</p></div>
+    <div id="nearBox" class="hidden"></div>
+    <details id="noGeo" class="hidden" style="margin-top:12px"><summary></summary><div class="tablewrap"><table><thead><tr><th>編號</th><th>客戶名稱</th><th>地址</th><th>原因</th></tr></thead><tbody class="click"></tbody></table></div></details>
+  </div>`;
+  $('#mSeg').addEventListener('click', e => { const k = e.target.dataset.k; if (!k) return; st.status = k; $('#mSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); });
+  $('#mRegion').addEventListener('change', e => { st.region = e.target.value; draw(); });
+  $('#mSales')?.addEventListener('change', e => { st.sales = e.target.value; draw(); });
+  $('#noGeo tbody').addEventListener('click', e => { const id = e.target.closest('tr')?.dataset.id; if (id) location.hash = '#/customer/' + encodeURIComponent(id); });
+  try { await loadLeaflet(); } catch (e) { const el = $('#crmMap'); if (el) el.innerHTML = '<p style="padding:16px">地圖元件載入失敗，請檢查網路後重新整理。</p>'; return; }
+  const box = $('#crmMap'); if (!box || seq !== mapSeq) return; // 載入中已切到別頁或又重畫了一次
+  if (crmMap) { crmMap.remove(); crmMap = null; }
+  box.innerHTML = '';
+  const map = crmMap = L.map(box).setView(st.view ? st.view.c : [23.7, 120.95], st.view ? st.view.z : 8);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
+  map.on('moveend', () => { st.view = { c: map.getCenter(), z: map.getZoom() }; });
+  const layer = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45, spiderfyOnMaxZoom: true });
+  map.addLayer(layer);
+  const markers = new Map();
+  let hereLayer = null, list = [];
+  const icon = c => L.divIcon({ className: '', html: `<i class="mpin ${c.status === 'formal' ? 'formal' : 'potential'}"></i>`, iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -8] });
+  const focus = id => { const m = markers.get(id); if (m) layer.zoomToShowLayer(m, () => m.openPopup()); };
+  function drawNear() {
+    const nb = $('#nearBox'); if (!nb) return;
+    if (hereLayer) { map.removeLayer(hereLayer); hereLayer = null; }
+    if (!st.here) { nb.classList.add('hidden'); return; }
+    hereLayer = L.layerGroup([
+      L.circle(st.here, { radius: st.radius * 1000, color: '#1a73e8', weight: 1, fillOpacity: 0.06, interactive: false }),
+      L.marker(st.here, { icon: L.divIcon({ className: '', html: '<i class="mpin here"></i>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000, interactive: false })
+    ]).addTo(map);
+    const near = list.filter(hasGeo).map(c => ({ c, d: kmBetween(st.here, [c.lat, c.lng]) })).filter(x => x.d <= st.radius).sort((a, b) => a.d - b.d);
+    nb.classList.remove('hidden');
+    nb.innerHTML = `<div class="toolbar" style="margin-top:12px"><h2 style="margin:0;font-size:17px">附近的客戶</h2>
+      <select id="mRadius">${[1, 3, 5, 10, 20, 50].map(k => `<option value="${k}" ${st.radius === k ? 'selected' : ''}>${k} 公里內</option>`).join('')}</select>
+      <span class="muted">共 ${near.length} 位（直線距離）</span><span class="spacer"></span><button class="ghost small" id="mClear">不顯示我的位置</button></div>
+      <div class="tablewrap"><table><thead><tr><th>距離</th><th>編號</th><th>客戶名稱</th><th>狀態</th><th>聯絡人</th><th>電話</th></tr></thead><tbody class="click">
+      ${near.map(({ c, d }) => `<tr data-id="${esc(c.id)}"><td>${d < 1 ? Math.round(d * 1000) + ' 公尺' : d.toFixed(1) + ' 公里'}</td><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td>
+        <td><span class="tag ${c.status === 'formal' ? 'formal' : 'potential'}">${c.status === 'formal' ? '正式' : '潛在'}</span></td><td>${esc(c.contact)}</td><td>${esc(c.phone || c.mobile)}</td></tr>`).join('') || `<tr><td colspan="6" class="muted">${st.radius} 公里內沒有客戶，可以把範圍調大</td></tr>`}
+      </tbody></table></div>`;
+    $('#mRadius').addEventListener('change', e => { st.radius = Number(e.target.value); drawNear(); });
+    $('#mClear').addEventListener('click', () => { st.here = null; drawNear(); });
+    nb.querySelector('tbody').addEventListener('click', e => { const id = e.target.closest('tr')?.dataset.id; if (!id) return; box.scrollIntoView({ behavior: 'smooth', block: 'center' }); focus(id); });
+  }
+  function draw() {
+    list = [...customers.values()].filter(c => !c.deleted && c.id !== UNLINKED_ID)
+      .filter(c => st.status === 'all' || c.status === st.status)
+      .filter(c => !st.region || c.region === st.region)
+      .filter(c => !st.sales || c.salesEmail === st.sales);
+    layer.clearLayers(); markers.clear();
+    const geo = list.filter(hasGeo);
+    layer.addLayers(geo.map(c => { const m = L.marker([c.lat, c.lng], { icon: icon(c), title: `${custNo(c)} ${c.name}` }).bindPopup(() => mapPopup(c)); markers.set(c.id, m); return m; }));
+    const no = list.filter(c => !hasGeo(c));
+    $('#mCount').textContent = `地圖上 ${geo.length} 位客戶` + (no.length ? `，另有 ${no.length} 位無法定位（列在地圖下方）` : '');
+    const ng = $('#noGeo');
+    ng.classList.toggle('hidden', !no.length);
+    ng.querySelector('summary').textContent = `無法定位的客戶（${no.length} 位）${isAdmin() ? '：點客戶進去補正地址，存檔後會自動重新定位' : ''}`;
+    const why = c => !addr1(c.address) ? '沒有地址' : c.geoStatus === 'notfound' && c.geoAddr === addr1(c.address) ? '地址找不到' : '尚未定位（等系統處理）';
+    ng.querySelector('tbody').innerHTML = no.map(c => `<tr data-id="${esc(c.id)}"><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td><td>${esc(addr1(c.address))}</td><td>${why(c)}</td></tr>`).join('');
+    drawNear();
+  }
+  $('#mLocate').addEventListener('click', () => {
+    if (!navigator.geolocation) return toast('這個瀏覽器不支援定位');
+    const b = $('#mLocate'); b.disabled = true; b.textContent = '定位中…';
+    navigator.geolocation.getCurrentPosition(p => {
+      b.disabled = false; b.textContent = '📍 我的位置';
+      st.here = [p.coords.latitude, p.coords.longitude];
+      map.setView(st.here, Math.max(map.getZoom(), 13)); drawNear();
+    }, err => {
+      b.disabled = false; b.textContent = '📍 我的位置';
+      toast(err.code === 1 ? '無法定位：請在瀏覽器（或手機設定）允許這個網站使用位置' : '無法取得目前位置，請稍後再試', 8000);
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
+  draw();
+  setTimeout(() => map.invalidateSize(), 0);
+}
 
 // ---------------- 客戶列表 ----------------
 const COLS = [
@@ -868,6 +1003,8 @@ function customerForm(c, preset = {}, onCreated = null) {
       close();
       await syncCustomers();
       toast('已儲存');
+      // 新客戶或地址改了：背景更新地圖座標（失敗不影響儲存，Apps Script 批次會再補）
+      if (isNew || addr1(data.address) !== (cur.geoAddr ?? null) || !cur.geoStatus) geocodeCustomer(id, addr1(data.address));
       if (isNew && onCreated) { try { await onCreated(id); } catch (e2) { /* 連結行程失敗不影響客戶建立 */ } }
       if (isNew) location.hash = '#/customer/' + encodeURIComponent(id); else route();
     } catch (err) {
