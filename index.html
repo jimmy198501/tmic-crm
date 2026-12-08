@@ -269,6 +269,7 @@ dialog.wide{max-width:980px}
 .mpin.potential{background:var(--purple)}.mpin.formal{background:var(--navy)}.mpin.here{background:#1a73e8;width:14px;height:14px;box-shadow:0 0 0 5px rgba(26,115,232,.25)}
 .mleg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;margin-top:8px;align-items:center}.mleg .mpin{margin-right:4px}
 .mpop{font:inherit;font-size:14px;line-height:1.6;min-width:200px}.mpop .tag{font-size:12px}
+.ngRow{display:flex;gap:6px;min-width:260px}.ngRow input{flex:1;min-width:0}
 .mbtn{display:inline-block;background:var(--navy);color:#fff!important;padding:4px 12px;border-radius:8px;text-decoration:none}
 dialog.mapsheet{max-width:360px;width:calc(100% - 32px);text-align:center}
 dialog.mapsheet .btn,dialog.mapsheet button{display:block;width:100%;margin:8px 0;padding:12px;border-radius:10px;font-size:16px;text-decoration:none;box-sizing:border-box}
@@ -286,7 +287,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-08a</div>
+<div class="ver">版本 2026-12-08b</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -493,7 +494,7 @@ onAuthStateChanged(auth, async u => {
     users.clear();
     s.forEach(d => users.set(d.id, { ...d.data(), email: d.id }));
     if (me && (!users.has(me.email) || users.get(me.email).active === false)) { signOut(auth); return; }
-    if (!document.querySelector('dialog[open]')) route();
+    if (!document.querySelector('dialog[open]') && !document.activeElement?.closest?.('#noGeo')) route();
   });
 
   unsubNotes = onSnapshot(query(collection(db, 'notifications'), where('to', '==', me.email), where('read', '==', false)), s => {
@@ -615,14 +616,17 @@ function mapPopup(c) {
 async function geocodeCustomer(id, addr) {
   const ref = doc(db, 'customers', id), stamp = { geoAddr: addr, updatedBy: me.email, updatedAt: serverTimestamp() };
   try {
+    let res = 'noaddr';
     if (!addr) await updateDoc(ref, { ...stamp, geoStatus: 'noaddr', lat: null, lng: null });
     else {
       let g = null;
-      try { g = await callScript('geocode', { address: addr }); } catch (e) { if (!/找不到/.test(e.message)) return; } // 連線失敗：留給批次處理
+      try { g = await callScript('geocode', { address: addr }); } catch (e) { if (!/找不到/.test(e.message)) return null; } // 連線失敗：留給批次處理
       await updateDoc(ref, g ? { ...stamp, geoStatus: 'ok', lat: g.lat, lng: g.lng } : { ...stamp, geoStatus: 'notfound', lat: null, lng: null });
+      res = g ? 'ok' : 'notfound';
     }
     await syncCustomers();
-  } catch (e) { /* 座標更新失敗不影響客戶資料 */ }
+    return res;
+  } catch (e) { return null; /* 座標更新失敗不影響客戶資料 */ }
 }
 async function viewMap() {
   const st = mapUI, seq = ++mapSeq;
@@ -640,7 +644,33 @@ async function viewMap() {
   $('#mSeg').addEventListener('click', e => { const k = e.target.dataset.k; if (!k) return; st.status = k; $('#mSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); });
   $('#mRegion').addEventListener('change', e => { st.region = e.target.value; draw(); });
   $('#mSales')?.addEventListener('change', e => { st.sales = e.target.value; draw(); });
-  $('#noGeo tbody').addEventListener('click', e => { const id = e.target.closest('tr')?.dataset.id; if (id) location.hash = '#/customer/' + encodeURIComponent(id); });
+  $('#noGeo tbody').addEventListener('click', e => {
+    if (e.target.closest('.ngSave')) return saveAddr(e.target.closest('tr'));
+    if (e.target.closest('input,button')) return;
+    const id = e.target.closest('tr')?.dataset.id; if (id) location.hash = '#/customer/' + encodeURIComponent(id);
+  });
+  $('#noGeo tbody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.ngAddr')) { e.preventDefault(); saveAddr(e.target.closest('tr')); } });
+  // 管理者在列表直接補地址：只換掉地址的第一行，其他行保留；存好馬上定位
+  async function saveAddr(tr) {
+    const c = customers.get(tr?.dataset.id), inp = tr?.querySelector('.ngAddr'), btn = tr?.querySelector('.ngSave'), cell = tr?.lastElementChild;
+    if (!c || !inp) return;
+    const v = inp.value.trim();
+    if (!v) return toast('請輸入地址');
+    if (v === addr1(c.address) && c.geoStatus === 'notfound') return toast('地址沒有改，Google 還是會找不到，請換個寫法');
+    const lines = String(c.address || '').split(/\r?\n/), i = lines.findIndex(s => s.trim());
+    if (i >= 0) lines[i] = v; const address = i >= 0 ? lines.join('\n') : v;
+    inp.disabled = btn.disabled = true; cell.textContent = '定位中…';
+    try { await updateDoc(doc(db, 'customers', c.id), { address, updatedBy: me.email, updatedAt: serverTimestamp() }); }
+    catch (e) { inp.disabled = btn.disabled = false; cell.textContent = '儲存失敗'; return toast('儲存失敗：' + errMsg(e), 8000); }
+    customers.set(c.id, { ...c, address });
+    const r = await geocodeCustomer(c.id, v);
+    if (seq !== mapSeq) return; // 已離開地圖頁
+    inp.disabled = btn.disabled = false;
+    cell.innerHTML = r === 'ok' ? '<b style="color:var(--green,#1b873f)">✓ 已放上地圖</b>' : r === 'notfound' ? '地址找不到，請換個寫法' : '已儲存，稍後由系統定位';
+    if (r === 'ok') tr.style.opacity = .5;
+    draw(true);
+    const next = tr.nextElementSibling?.querySelector('.ngAddr:not(:disabled)'); if (r === 'ok' && next && document.activeElement === inp) next.focus();
+  }
   try { await loadLeaflet(); } catch (e) { const el = $('#crmMap'); if (el) el.innerHTML = '<p style="padding:16px">地圖元件載入失敗，請檢查網路後重新整理。</p>'; return; }
   const box = $('#crmMap'); if (!box || seq !== mapSeq) return; // 載入中已切到別頁或又重畫了一次
   if (crmMap) { crmMap.remove(); crmMap = null; }
@@ -675,7 +705,7 @@ async function viewMap() {
     $('#mClear').addEventListener('click', () => { st.here = null; drawNear(); });
     nb.querySelector('tbody').addEventListener('click', e => { const id = e.target.closest('tr')?.dataset.id; if (!id) return; box.scrollIntoView({ behavior: 'smooth', block: 'center' }); focus(id); });
   }
-  function draw() {
+  function draw(keepTable = false) {
     list = [...customers.values()].filter(c => !c.deleted && c.id !== UNLINKED_ID)
       .filter(c => st.status === 'all' || c.status === st.status)
       .filter(c => !st.region || c.region === st.region)
@@ -686,10 +716,11 @@ async function viewMap() {
     const no = list.filter(c => !hasGeo(c));
     $('#mCount').textContent = `地圖上 ${geo.length} 位客戶` + (no.length ? `，另有 ${no.length} 位無法定位（列在地圖下方）` : '');
     const ng = $('#noGeo');
+    if (keepTable) return drawNear(); // 正在列表裡補地址：不要重畫表格（會清掉還沒存的輸入）
     ng.classList.toggle('hidden', !no.length);
-    ng.querySelector('summary').textContent = `無法定位的客戶（${no.length} 位）${isAdmin() ? '：點客戶進去補正地址，存檔後會自動重新定位' : ''}`;
+    ng.querySelector('summary').textContent = `無法定位的客戶（${no.length} 位）${isAdmin() ? '：可以直接在「地址」欄輸入後按 Enter（或「存」），存好會馬上定位' : ''}`;
     const why = c => !addr1(c.address) ? '沒有地址' : c.geoStatus === 'notfound' && c.geoAddr === addr1(c.address) ? '地址找不到' : '尚未定位（等系統處理）';
-    ng.querySelector('tbody').innerHTML = no.map(c => `<tr data-id="${esc(c.id)}"><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td><td>${esc(addr1(c.address))}</td><td>${why(c)}</td></tr>`).join('');
+    ng.querySelector('tbody').innerHTML = no.map(c => `<tr data-id="${esc(c.id)}"><td>${esc(custNo(c))}</td><td>${esc(c.name)}</td><td>${isAdmin() ? `<div class="ngRow"><input class="ngAddr" value="${esc(addr1(c.address))}" placeholder="輸入地址"><button type="button" class="small ngSave">存</button></div>` : esc(addr1(c.address))}</td><td>${why(c)}</td></tr>`).join('');
     drawNear();
   }
   $('#mLocate').addEventListener('click', () => {
@@ -1004,7 +1035,8 @@ function customerForm(c, preset = {}, onCreated = null) {
       await syncCustomers();
       toast('已儲存');
       // 新客戶或地址改了：背景更新地圖座標（失敗不影響儲存，Apps Script 批次會再補）
-      if (isNew || addr1(data.address) !== (cur.geoAddr ?? null) || !cur.geoStatus) geocodeCustomer(id, addr1(data.address));
+      const g0 = customers.get(id) || cur; // 用最新資料比對（客戶頁可能還拿著舊資料）
+      if (isNew || addr1(data.address) !== (g0.geoAddr ?? null) || !g0.geoStatus) geocodeCustomer(id, addr1(data.address));
       if (isNew && onCreated) { try { await onCreated(id); } catch (e2) { /* 連結行程失敗不影響客戶建立 */ } }
       if (isNew) location.hash = '#/customer/' + encodeURIComponent(id); else route();
     } catch (err) {
