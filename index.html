@@ -178,6 +178,10 @@ select.fon{border-color:var(--purple);color:var(--purple);font-weight:500}
 @media (max-width:640px){.cal .dc{min-height:64px}.ev{font-size:10px;padding:1px 3px}.panel{position:fixed;left:8px;right:8px;top:96px;width:auto}}
 td.wrap{white-space:pre-wrap;min-width:300px}
 td.cust{white-space:normal;min-width:160px;max-width:280px}
+.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px;font-size:13px}
+.pchip{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--navy);color:var(--navy);border-radius:999px;padding:3px 4px 3px 12px;cursor:pointer;background:#fff}
+.pchip.on{background:var(--navy);color:#fff}
+.pchip .pdel{border:0;background:none;color:inherit;padding:0 6px;font-size:15px;line-height:1;cursor:pointer;opacity:.6;min-height:0}.pchip .pdel:hover{opacity:1}
 /* 客戶列表：名稱、聯絡人、電話太長就換行，整張表不超出畫面 */
 table.cfit td.w{white-space:normal;overflow-wrap:anywhere;min-width:100px}
 table.cfit td.ph{white-space:normal;min-width:90px}
@@ -291,7 +295,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-11a</div>
+<div class="ver">版本 2026-12-11b</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -331,6 +335,9 @@ let unsubNotes = null;
 let notes = [];
 let timer = null;
 const ui = { status: 'all', region: '', sales: '', q: '', sort: 'no', dir: 1 };
+let custPresets = []; // 每個人自己的常用篩選，存在 prefs/{email}.custPresets
+const PRESET_KEYS = ['status', 'region', 'sales', 'q', 'sort', 'dir'];
+const presetOn = p => PRESET_KEYS.every(k => (p[k] ?? ui[k] ?? '') === (ui[k] ?? ''));
 
 const $ = s => document.querySelector(s);
 // 選檔案視窗按「取消」時，瀏覽器會送出 cancel 事件並往上傳到對話框，導致對話框被關掉、輸入的內容不見；在這裡攔下來
@@ -511,7 +518,7 @@ onAuthStateChanged(auth, async u => {
   try { switched = localStorage.getItem('crm_last_user') !== email; localStorage.setItem('crm_last_user', email); } catch (e) { switched = true; }
   try { await syncCustomers(switched); } catch (e) { toast('客戶資料載入不完整：' + errMsg(e), 10000); }
   privCache = null;
-  try { const pf = await getDoc(doc(db, 'prefs', email)); cal.weekStart = pf.exists() && pf.data().weekStart === 1 ? 1 : 0; if (pf.exists() && ['month', 'week', 'list'].includes(pf.data().calView)) cal.view = pf.data().calView; annRead = (pf.exists() && pf.data().annRead) || {}; } catch (e) { cal.weekStart = 0; }
+  try { const pf = await getDoc(doc(db, 'prefs', email)); cal.weekStart = pf.exists() && pf.data().weekStart === 1 ? 1 : 0; if (pf.exists() && ['month', 'week', 'list'].includes(pf.data().calView)) cal.view = pf.data().calView; annRead = (pf.exists() && pf.data().annRead) || {}; custPresets = (pf.exists() && Array.isArray(pf.data().custPresets)) ? pf.data().custPresets : []; } catch (e) { cal.weekStart = 0; }
   annCache = null; await loadAnn();
   route();
   timer = setInterval(() => { if (document.visibilityState === "visible") softRefresh(); }, 5 * 60 * 1000); // 視窗沒在看時不更新，省讀取次數
@@ -839,6 +846,7 @@ function viewCustomers() {
       <button class="ghost" id="refresh">重新整理</button>
       ${isAdmin() ? '<button id="add">＋ 新增客戶</button>' : ''}
     </div>
+    <div class="presets" id="presets"></div>
     ${isAdmin() ? '<div class="toolbar hidden" id="selBar"><span id="selN"></span><button class="accent" id="xfer">轉給其他業務</button><button class="ghost small" id="selClr">取消勾選</button></div>' : ''}
     <div class="muted" id="count"></div>
     <div class="tablewrap"><table class="cfit"><thead><tr id="thead"></tr></thead><tbody id="tbody" class="click"></tbody></table></div>
@@ -848,6 +856,26 @@ function viewCustomers() {
   $('#seg').addEventListener('click', e => { const k = e.target.dataset.k; if (!k) return; ui.status = k; viewCustomers(); });
   $('#fRegion').addEventListener('change', e => { ui.region = e.target.value; renderTable(); });
   $('#fSales')?.addEventListener('change', e => { ui.sales = e.target.value; renderTable(); });
+  $('#presets').addEventListener('click', async e => {
+    const del = e.target.closest('.pdel'), chip = e.target.closest('.pchip'), add = e.target.closest('#pAdd');
+    const savePresets = async () => { try { await setDoc(doc(db, 'prefs', me.email), { custPresets }, { merge: true }); } catch (err) { toast('常用篩選未儲存：' + errMsg(err), 8000); } };
+    if (del) {
+      const p = custPresets[+del.dataset.i]; if (!p || !confirm(`刪除常用篩選「${p.n}」？`)) return;
+      custPresets.splice(+del.dataset.i, 1); renderPresets(); await savePresets(); return;
+    }
+    if (chip) { const p = custPresets[+chip.dataset.i]; if (!p) return; PRESET_KEYS.forEach(k => { if (k in p) ui[k] = p[k]; }); return viewCustomers(); }
+    if (add) {
+      if (custPresets.length >= 12) return toast('最多存 12 組，請先刪掉不用的');
+      const def = [ui.status === 'formal' ? '正式' : ui.status === 'potential' ? '潛在' : '', ui.region === '__none' ? '未分區' : ui.region,
+        ui.sales && !ui.sales.startsWith('__') ? salesLabel(ui.sales).split(/\s/)[0] : '', ui.q ? '「' + ui.q.trim() + '」' : ''].filter(Boolean).join(' ') || '全部客戶';
+      const n = (prompt('幫這組篩選取個名字（只有你自己看得到）：', def) || '').trim().slice(0, 20);
+      if (!n) return;
+      const p = { n }; PRESET_KEYS.forEach(k => { p[k] = ui[k]; });
+      const same = custPresets.findIndex(x => x.n === n);
+      if (same >= 0) { if (!confirm(`已經有「${n}」，要用目前的篩選取代嗎？`)) return; custPresets[same] = p; } else custPresets.push(p);
+      renderPresets(); await savePresets(); toast('已存成常用篩選'); return;
+    }
+  });
   $('#fQ').addEventListener('input', e => { ui.q = e.target.value; renderTable(); });
   $('#refresh').addEventListener('click', async () => {
     try { await syncCustomers(true); renderTable(); toast('已重新整理'); } catch (e) { toast(errMsg(e)); }
@@ -877,7 +905,12 @@ function viewCustomers() {
   $('#selClr')?.addEventListener('click', () => { custSel.clear(); renderTable(); });
   renderTable();
 }
+function renderPresets() {
+  const box = $('#presets'); if (!box) return;
+  box.innerHTML = `<span class="muted">常用篩選：</span>${custPresets.map((p, i) => `<span class="pchip ${presetOn(p) ? 'on' : ''}" data-i="${i}" title="套用這組篩選">${esc(p.n)}<button type="button" class="pdel" data-i="${i}" title="刪除">×</button></span>`).join('')}<button type="button" class="ghost small" id="pAdd">☆ 存目前篩選</button>`;
+}
 function renderTable() {
+  renderPresets();
   const q = ui.q.trim().toLowerCase();
   const list = [...customers.values()].filter(c => !c.deleted)
     .filter(c => ui.status === 'all' || c.status === ui.status)
