@@ -178,6 +178,9 @@ select.fon{border-color:var(--purple);color:var(--purple);font-weight:500}
 @media (max-width:640px){.cal .dc{min-height:64px}.ev{font-size:10px;padding:1px 3px}.panel{position:fixed;left:8px;right:8px;top:96px;width:auto}}
 td.wrap{white-space:pre-wrap;min-width:300px}
 td.cust{white-space:normal;min-width:160px;max-width:280px}
+/* 客戶列表：名稱、聯絡人、電話太長就換行，整張表不超出畫面 */
+table.cfit td.w{white-space:normal;overflow-wrap:anywhere;min-width:100px}
+table.cfit td.ph{white-space:normal;min-width:90px}
 /* 紀錄頁：欄位跟著螢幕寬度換行，不用一直往右拉 */
 table.rfit td{white-space:normal;overflow-wrap:anywhere}
 table.rfit td.wrap{white-space:pre-wrap;min-width:180px}
@@ -288,7 +291,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-08e</div>
+<div class="ver">版本 2026-12-11a</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -838,7 +841,7 @@ function viewCustomers() {
     </div>
     ${isAdmin() ? '<div class="toolbar hidden" id="selBar"><span id="selN"></span><button class="accent" id="xfer">轉給其他業務</button><button class="ghost small" id="selClr">取消勾選</button></div>' : ''}
     <div class="muted" id="count"></div>
-    <div class="tablewrap"><table><thead><tr id="thead"></tr></thead><tbody id="tbody" class="click"></tbody></table></div>
+    <div class="tablewrap"><table class="cfit"><thead><tr id="thead"></tr></thead><tbody id="tbody" class="click"></tbody></table></div>
   </div>`;
   $('#showLeft')?.addEventListener('click', () => { ui.sales = '__left'; ui.status = 'all'; viewCustomers(); });
   $('#showCheck')?.addEventListener('click', () => { ui.sales = '__check'; ui.status = 'all'; viewCustomers(); });
@@ -887,9 +890,9 @@ function renderTable() {
   const allOn = adm && list.length > 0 && list.every(c => custSel.has(c.id));
   $('#thead').innerHTML = (adm ? `<th class="selc" style="width:36px"><input type="checkbox" id="selAll" title="全選目前列出的客戶" ${allOn ? 'checked' : ''}></th>` : '') + COLS.map(([k, t]) => `<th class="sortable" data-k="${k}">${t}${ui.sort === k ? `<span class="arrow">${ui.dir > 0 ? ' ▲' : ' ▼'}</span>` : ''}</th>`).join('');
   $('#tbody').innerHTML = list.map(c => `<tr data-id="${esc(c.id)}">
-    ${adm ? `<td class="selc"><input type="checkbox" ${custSel.has(c.id) ? 'checked' : ''}></td>` : ''}<td>${esc(custNo(c))}</td><td>${esc(c.name)}</td>
+    ${adm ? `<td class="selc"><input type="checkbox" ${custSel.has(c.id) ? 'checked' : ''}></td>` : ''}<td>${esc(custNo(c))}</td><td class="w">${esc(c.name)}</td>
     <td><span class="tag ${c.status === 'formal' ? 'formal' : 'potential'}">${c.status === 'formal' ? '正式' : '潛在'}</span></td>
-    <td>${esc(c.region)}</td><td>${esc(salesLabel(c.salesEmail))}</td><td>${esc(c.contact)}</td><td>${esc(c.phone)}</td><td>${esc(c.maintenanceDate)}</td>
+    <td>${esc(c.region)}</td><td class="ph">${esc(salesLabel(c.salesEmail))}</td><td class="w">${esc(c.contact)}</td><td class="ph">${esc(c.phone)}</td><td>${esc(c.maintenanceDate)}</td>
   </tr>`).join('') || `<tr><td colspan="${adm ? 9 : 8}" class="muted">沒有資料</td></tr>`;
   $('#count').textContent = `共 ${list.length} 筆`;
   renderSel();
