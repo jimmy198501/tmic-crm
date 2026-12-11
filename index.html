@@ -185,6 +185,11 @@ td.cust{white-space:normal;min-width:160px;max-width:280px}
 /* 客戶列表：名稱、聯絡人、電話太長就換行，整張表不超出畫面 */
 table.cfit td.w{white-space:normal;overflow-wrap:anywhere;min-width:100px}
 table.cfit td.ph{white-space:normal;min-width:90px}
+table.cfit td.ml{white-space:pre-line}
+.ccl{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.ccrow{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;border-bottom:1px solid var(--line)}.ccrow:last-child{border-bottom:0}
+.ccrow label{display:flex;gap:8px;align-items:center;justify-content:flex-start;cursor:pointer;flex:1;margin:0;white-space:nowrap;font-size:14px;color:var(--ink,inherit)}.ccrow label input{width:auto;flex:none;margin:0}
+dialog:has(#ccf){max-width:420px}.ccrow.off label{color:var(--muted)}.ccrow button{padding:2px 8px;margin-left:4px}
 /* 紀錄頁：欄位跟著螢幕寬度換行，不用一直往右拉 */
 table.rfit td{white-space:normal;overflow-wrap:anywhere}
 table.rfit td.wrap{white-space:pre-wrap;min-width:180px}
@@ -295,7 +300,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-11b</div>
+<div class="ver">版本 2026-12-11c</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -336,8 +341,9 @@ let notes = [];
 let timer = null;
 const ui = { status: 'all', region: '', sales: '', q: '', sort: 'no', dir: 1 };
 let custPresets = []; // 每個人自己的常用篩選，存在 prefs/{email}.custPresets
-const PRESET_KEYS = ['status', 'region', 'sales', 'q', 'sort', 'dir'];
-const presetOn = p => PRESET_KEYS.every(k => (p[k] ?? ui[k] ?? '') === (ui[k] ?? ''));
+const PRESET_KEYS = ['status', 'region', 'sales', 'q', 'sort', 'dir', 'cols'];
+const presetNow = k => k === 'cols' ? shownCols().map(c => c[0]) : (ui[k] ?? '');
+const presetOn = p => PRESET_KEYS.every(k => !(k in p) || JSON.stringify(p[k]) === JSON.stringify(presetNow(k)));
 
 const $ = s => document.querySelector(s);
 // 選檔案視窗按「取消」時，瀏覽器會送出 cancel 事件並往上傳到對話框，導致對話框被關掉、輸入的內容不見；在這裡攔下來
@@ -518,7 +524,7 @@ onAuthStateChanged(auth, async u => {
   try { switched = localStorage.getItem('crm_last_user') !== email; localStorage.setItem('crm_last_user', email); } catch (e) { switched = true; }
   try { await syncCustomers(switched); } catch (e) { toast('客戶資料載入不完整：' + errMsg(e), 10000); }
   privCache = null;
-  try { const pf = await getDoc(doc(db, 'prefs', email)); cal.weekStart = pf.exists() && pf.data().weekStart === 1 ? 1 : 0; if (pf.exists() && ['month', 'week', 'list'].includes(pf.data().calView)) cal.view = pf.data().calView; annRead = (pf.exists() && pf.data().annRead) || {}; custPresets = (pf.exists() && Array.isArray(pf.data().custPresets)) ? pf.data().custPresets : []; } catch (e) { cal.weekStart = 0; }
+  try { const pf = await getDoc(doc(db, 'prefs', email)); cal.weekStart = pf.exists() && pf.data().weekStart === 1 ? 1 : 0; if (pf.exists() && ['month', 'week', 'list'].includes(pf.data().calView)) cal.view = pf.data().calView; annRead = (pf.exists() && pf.data().annRead) || {}; custPresets = (pf.exists() && Array.isArray(pf.data().custPresets)) ? pf.data().custPresets : []; ui.cols = (pf.exists() && Array.isArray(pf.data().custCols) && pf.data().custCols.length) ? pf.data().custCols : null; } catch (e) { cal.weekStart = 0; }
   annCache = null; await loadAnn();
   route();
   timer = setInterval(() => { if (document.visibilityState === "visible") softRefresh(); }, 5 * 60 * 1000); // 視窗沒在看時不更新，省讀取次數
@@ -780,11 +786,54 @@ async function viewMap() {
 }
 
 // ---------------- 客戶列表 ----------------
+// 客戶列表可選的欄位：[代號, 標題, 排序用的值, 格子 class（w＝可換行、ph＝短的可換行、ml＝保留多行）, 顯示內容]
 const COLS = [
-  ['no', '編號', custNo], ['name', '客戶名稱', c => c.name], ['status', '狀態', c => c.status],
-  ['region', '區域', c => c.region], ['sales', '負責業務', c => salesLabel(c.salesEmail)],
-  ['contact', '聯絡人', c => c.contact], ['phone', '電話', c => c.phone], ['maint', '維護日期', c => c.maintenanceDate]
+  ['no', '編號', custNo], ['leadNo', '潛在編號', c => c.leadNo], ['formalNo', '正式編號', c => c.formalNo],
+  ['name', '客戶名稱', c => c.name, 'w'],
+  ['status', '狀態', c => c.status, '', c => `<span class="tag ${c.status === 'formal' ? 'formal' : 'potential'}">${c.status === 'formal' ? '正式' : '潛在'}</span>`],
+  ['region', '區域', c => c.region], ['sales', '負責業務', c => salesLabel(c.salesEmail), 'ph'],
+  ['companyProduct', '公司產品', c => c.companyProduct, 'w ml'], ['industry', '行業別', c => c.industry, 'ph'],
+  ['address', '公司地址', c => c.address, 'w ml'], ['currentSoftware', '現用軟體', c => c.currentSoftware, 'w ml'],
+  ['contact', '聯絡人', c => c.contact, 'w ml'], ['phone', '電話', c => c.phone, 'ph ml'], ['mobile', '行動電話', c => c.mobile, 'ph ml'],
+  ['email', 'E-Mail', c => c.email, 'w ml'], ['website', '公司官網', c => c.website, 'w'],
+  ['license', '授權方式', c => LICENSES.filter(([k]) => c.license?.[k]).map(([, x]) => x).join('、'), 'ph'],
+  ['maint', '維護日期', c => c.maintenanceDate], ['purchased', '購買產品', c => c.purchasedProduct, 'w ml']
 ];
+const DEFAULT_COLS = ['no', 'name', 'status', 'region', 'sales', 'contact', 'phone', 'maint'];
+const shownCols = () => { const s = (ui.cols || DEFAULT_COLS).map(k => COLS.find(c => c[0] === k)).filter(Boolean); return s.length ? s : DEFAULT_COLS.map(k => COLS.find(c => c[0] === k)); };
+// 選擇要顯示的欄位（勾選＋上下調整順序），存在 prefs/{email}.custCols
+function chooseCols() {
+  let order = [...shownCols().map(c => c[0]), ...COLS.map(c => c[0]).filter(k => !shownCols().some(c => c[0] === k))];
+  let on = new Set(shownCols().map(c => c[0]));
+  const dlg = document.createElement('dialog');
+  dlg.innerHTML = `<form id="ccf" style="min-width:300px"><h1>顯示哪些欄位</h1><p class="muted" style="margin-top:-6px">打勾＝顯示，用 ▲▼ 調整左右順序。只影響你自己的畫面。</p>
+    <div id="ccl" class="ccl"></div>
+    <div class="row-actions" style="margin-top:14px;justify-content:space-between"><button type="button" class="ghost small" id="ccd">恢復預設</button>
+      <span><button type="button" class="ghost" id="ccc">取消</button> <button type="submit">套用</button></span></div></form>`;
+  document.body.appendChild(dlg);
+  const draw = () => { dlg.querySelector('#ccl').innerHTML = order.map((k, i) => { const c = COLS.find(x => x[0] === k);
+    return `<div class="ccrow ${on.has(k) ? '' : 'off'}" data-k="${k}"><label><input type="checkbox" ${on.has(k) ? 'checked' : ''}> ${c[1]}</label>
+      <span><button type="button" class="ghost small ccu" ${i ? '' : 'disabled'} title="往前">▲</button><button type="button" class="ghost small ccdn" ${i < order.length - 1 ? '' : 'disabled'} title="往後">▼</button></span></div>`; }).join(''); };
+  draw();
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.addEventListener('cancel', () => dlg.remove());
+  dlg.querySelector('#ccc').onclick = close;
+  dlg.querySelector('#ccd').onclick = () => { order = [...DEFAULT_COLS, ...COLS.map(c => c[0]).filter(k => !DEFAULT_COLS.includes(k))]; on = new Set(DEFAULT_COLS); draw(); };
+  dlg.querySelector('#ccl').addEventListener('click', e => {
+    const row = e.target.closest('.ccrow'); if (!row) return; const k = row.dataset.k, i = order.indexOf(k);
+    if (e.target.matches('input')) { e.target.checked ? on.add(k) : on.delete(k); row.classList.toggle('off', !e.target.checked); return; }
+    const j = e.target.closest('.ccu') ? i - 1 : e.target.closest('.ccdn') ? i + 1 : -1;
+    if (j < 0 || j >= order.length) return; [order[i], order[j]] = [order[j], order[i]]; draw();
+  });
+  dlg.querySelector('#ccf').addEventListener('submit', async e => {
+    e.preventDefault();
+    const cols = order.filter(k => on.has(k));
+    if (!cols.length) return toast('至少要選一個欄位');
+    ui.cols = cols; close(); renderTable();
+    try { await setDoc(doc(db, 'prefs', me.email), { custCols: cols }, { merge: true }); } catch (err) { toast('欄位設定未儲存：' + errMsg(err), 8000); }
+  });
+  dlg.showModal();
+}
 // 批次轉移客戶的負責業務（管理者）：list＝要轉的客戶
 function transferCustomers(list, onDone) {
   list = list.filter(c => c && !c.deleted);
@@ -843,6 +892,7 @@ function viewCustomers() {
       ${me.role !== 'sales' ? `<select id="fSales"><option value="">全部業務</option>${salesOptions(ui.sales)}${isAdmin() ? `<option value="__left" ${ui.sales === '__left' ? 'selected' : ''}>⚠ 負責業務已離職</option><option value="__check" ${ui.sales === '__check' ? 'selected' : ''}>⚠ 匯入資料待確認</option>` : ''}</select>` : ''}
       <input id="fQ" placeholder="搜尋名稱、編號、聯絡人、電話" value="${esc(ui.q)}">
       <span class="spacer"></span>
+      <button class="ghost" id="cols" title="選擇要顯示的欄位">⚙ 欄位</button>
       <button class="ghost" id="refresh">重新整理</button>
       ${isAdmin() ? '<button id="add">＋ 新增客戶</button>' : ''}
     </div>
@@ -863,7 +913,11 @@ function viewCustomers() {
       const p = custPresets[+del.dataset.i]; if (!p || !confirm(`刪除常用篩選「${p.n}」？`)) return;
       custPresets.splice(+del.dataset.i, 1); renderPresets(); await savePresets(); return;
     }
-    if (chip) { const p = custPresets[+chip.dataset.i]; if (!p) return; PRESET_KEYS.forEach(k => { if (k in p) ui[k] = p[k]; }); return viewCustomers(); }
+    if (chip) {
+      const p = custPresets[+chip.dataset.i]; if (!p) return; PRESET_KEYS.forEach(k => { if (k in p) ui[k] = p[k]; });
+      if (p.cols) setDoc(doc(db, 'prefs', me.email), { custCols: p.cols }, { merge: true }).catch(() => {}); // 下次打開也用這組欄位
+      return viewCustomers();
+    }
     if (add) {
       if (custPresets.length >= 12) return toast('最多存 12 組，請先刪掉不用的');
       const def = [ui.status === 'formal' ? '正式' : ui.status === 'potential' ? '潛在' : '', ui.region === '__none' ? '未分區' : ui.region,
@@ -872,6 +926,7 @@ function viewCustomers() {
       if (!n) return;
       const p = { n }; PRESET_KEYS.forEach(k => { p[k] = ui[k]; });
       const same = custPresets.findIndex(x => x.n === n);
+      p.cols = shownCols().map(c => c[0]); // 連同目前顯示的欄位一起記
       if (same >= 0) { if (!confirm(`已經有「${n}」，要用目前的篩選取代嗎？`)) return; custPresets[same] = p; } else custPresets.push(p);
       renderPresets(); await savePresets(); toast('已存成常用篩選'); return;
     }
@@ -881,6 +936,7 @@ function viewCustomers() {
     try { await syncCustomers(true); renderTable(); toast('已重新整理'); } catch (e) { toast(errMsg(e)); }
   });
   $('#add')?.addEventListener('click', () => customerForm(null));
+  $('#cols').addEventListener('click', chooseCols);
   $('#thead').addEventListener('click', e => {
     if (e.target.id === 'selAll') { // 全選／取消全選「目前篩選出來的」客戶
       const ids = [...$('#tbody').querySelectorAll('tr[data-id]')].map(tr => tr.dataset.id);
@@ -916,17 +972,16 @@ function renderTable() {
     .filter(c => ui.status === 'all' || c.status === ui.status)
     .filter(c => !ui.region || (ui.region === '__none' ? !c.region : c.region === ui.region))
     .filter(c => !ui.sales || (ui.sales === '__left' ? (c.salesEmail && isLeft(c.salesEmail)) : ui.sales === '__check' ? c.needsCheck : c.salesEmail === ui.sales))
-    .filter(c => !q || [custNo(c), c.leadNo, c.name, c.contact, c.phone, c.mobile].some(v => String(v || '').toLowerCase().includes(q)));
+    .filter(c => !q || [custNo(c), c.leadNo, c.name, c.contact, c.phone, c.mobile, ...shownCols().map(x => x[2](c))].some(v => String(v || '').toLowerCase().includes(q)));
+  const cols = shownCols();
   const col = COLS.find(c => c[0] === ui.sort) || COLS[0];
   list.sort((a, b) => String(col[2](a) || '').localeCompare(String(col[2](b) || ''), 'zh-Hant', { numeric: true }) * ui.dir);
   const adm = isAdmin();
   const allOn = adm && list.length > 0 && list.every(c => custSel.has(c.id));
-  $('#thead').innerHTML = (adm ? `<th class="selc" style="width:36px"><input type="checkbox" id="selAll" title="全選目前列出的客戶" ${allOn ? 'checked' : ''}></th>` : '') + COLS.map(([k, t]) => `<th class="sortable" data-k="${k}">${t}${ui.sort === k ? `<span class="arrow">${ui.dir > 0 ? ' ▲' : ' ▼'}</span>` : ''}</th>`).join('');
+  $('#thead').innerHTML = (adm ? `<th class="selc" style="width:36px"><input type="checkbox" id="selAll" title="全選目前列出的客戶" ${allOn ? 'checked' : ''}></th>` : '') + cols.map(([k, t]) => `<th class="sortable" data-k="${k}">${t}${ui.sort === k ? `<span class="arrow">${ui.dir > 0 ? ' ▲' : ' ▼'}</span>` : ''}</th>`).join('');
   $('#tbody').innerHTML = list.map(c => `<tr data-id="${esc(c.id)}">
-    ${adm ? `<td class="selc"><input type="checkbox" ${custSel.has(c.id) ? 'checked' : ''}></td>` : ''}<td>${esc(custNo(c))}</td><td class="w">${esc(c.name)}</td>
-    <td><span class="tag ${c.status === 'formal' ? 'formal' : 'potential'}">${c.status === 'formal' ? '正式' : '潛在'}</span></td>
-    <td>${esc(c.region)}</td><td class="ph">${esc(salesLabel(c.salesEmail))}</td><td class="w">${esc(c.contact)}</td><td class="ph">${esc(c.phone)}</td><td>${esc(c.maintenanceDate)}</td>
-  </tr>`).join('') || `<tr><td colspan="${adm ? 9 : 8}" class="muted">沒有資料</td></tr>`;
+    ${adm ? `<td class="selc"><input type="checkbox" ${custSel.has(c.id) ? 'checked' : ''}></td>` : ''}${cols.map(([, , v, cls, html]) => `<td${cls ? ` class="${cls}"` : ''}>${html ? html(c) : esc(v(c))}</td>`).join('')}
+  </tr>`).join('') || `<tr><td colspan="${cols.length + (adm ? 1 : 0)}" class="muted">沒有資料</td></tr>`;
   $('#count').textContent = `共 ${list.length} 筆`;
   renderSel();
 }
