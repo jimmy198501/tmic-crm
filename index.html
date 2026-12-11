@@ -186,6 +186,8 @@ td.cust{white-space:normal;min-width:160px;max-width:280px}
 table.cfit td.w{white-space:normal;overflow-wrap:anywhere;min-width:100px}
 table.cfit td.ph{white-space:normal;min-width:90px}
 table.cfit td.ml{white-space:pre-line}
+.rt-red{color:#d93025}
+.rtbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;font-size:12px}.rtbar button{padding:3px 10px}
 .ccl{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
 .ccrow{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;border-bottom:1px solid var(--line)}.ccrow:last-child{border-bottom:0}
 .ccrow label{display:flex;gap:8px;align-items:center;justify-content:flex-start;cursor:pointer;flex:1;margin:0;white-space:nowrap;font-size:14px;color:var(--ink,inherit)}.ccrow label input{width:auto;flex:none;margin:0}
@@ -300,7 +302,7 @@ dialog.mapsheet .btn{background:var(--navy);color:#fff}
 <div id="marq" class="marq hidden"><span id="marqText"></span></div>
 <main id="app"></main>
 <div class="toast" id="toast"></div>
-<div class="ver">版本 2026-12-11c</div>
+<div class="ver">版本 2026-12-11d</div>
 
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
@@ -453,6 +455,32 @@ document.addEventListener('click', e => {
   dlg.showModal();
 }, true);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 內容的粗體、紅字：存成 **文字**、[紅]文字[/紅]，顯示時才換成樣式（先跳脫再換，不會被塞 HTML）
+const richText = v => esc(v).replace(/\*\*([^\n]+?)\*\*/g, '<b>$1</b>').replace(/\[紅\]([\s\S]*?)\[\/紅\]/g, '<span class="rt-red">$1</span>');
+const unmark = v => String(v ?? '').replace(/\*\*([^\n]+?)\*\*/g, '$1').replace(/\[\/?紅\]/g, '');
+const richBar = () => '<div class="rtbar"><button type="button" class="ghost small" data-rt="b" title="粗體（Ctrl+B）"><b>B</b> 粗體</button><button type="button" class="ghost small" data-rt="r" title="紅字"><span class="rt-red">紅字</span></button><button type="button" class="ghost small" data-rt="x" title="把選取範圍的粗體、紅字拿掉">清除格式</button><span class="muted">先反白選取文字，再按按鈕</span></div>';
+function richApply(ta, kind) {
+  let s = ta.selectionStart, e = ta.selectionEnd; const v = ta.value;
+  if (s === e) { toast('請先反白選取要標示的文字'); ta.focus(); return; }
+  while (s < e && /\s/.test(v[s])) s++; while (e > s && /\s/.test(v[e - 1])) e--; // 前後空白、換行不要包進去
+  let sel = v.slice(s, e), out;
+  const [o, c] = kind === 'b' ? ['**', '**'] : ['[紅]', '[/紅]'];
+  if (kind === 'x') out = unmark(sel);
+  else if (sel.startsWith(o) && sel.endsWith(c) && sel.length > o.length + c.length) out = sel.slice(o.length, -c.length); // 已經是 → 取消
+  else if (v.slice(s - o.length, s) === o && v.slice(e, e + c.length) === c) { s -= o.length; e += c.length; out = sel; }
+  else out = sel.split('\n').map(line => line.trim() ? o + line + c : line).join('\n'); // 每行各自包，跨行也不會亂
+  ta.focus(); ta.setRangeText(out, s, e, 'select');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('.rtbar [data-rt]'); if (!b) return;
+  const ta = b.closest('.field')?.querySelector('textarea'); if (ta) richApply(ta, b.dataset.rt);
+});
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'b' || !e.target.matches?.('textarea')) return;
+  if (!e.target.closest('.field')?.querySelector('.rtbar')) return;
+  e.preventDefault(); richApply(e.target, 'b');
+});
 const isAdmin = () => me?.role === 'admin';
 const userRegions = u => Array.isArray(u?.regions) ? u.regions : (u?.region ? [u.region] : []);
 const fmt = (prefix, n) => prefix + String(n).padStart(5, '0');
@@ -1306,7 +1334,7 @@ async function showRecords(c, reload = false) {
       if (f === 'files') return `<td class="files">${(r.files || []).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join('') || '—'}</td>`;
       if (f === 'link' && r.link) return `<td><a href="${esc(r.link)}" target="_blank" rel="noopener">開啟</a></td>`;
       const v = fn ? fn(r) : r[f];
-      return `<td class="${wrap ? 'wrap' : ''}">${esc(v) || '—'}</td>`;
+      return `<td class="${wrap ? 'wrap' : ''}">${(wrap ? richText(v) : esc(v)) || '—'}</td>`;
     };
     return `<div class="card" data-k="${k}">
       <div class="sec-head"><h2>${R.title}</h2><span class="muted">${rows.length} 筆</span><span class="spacer"></span>${R.canAdd() ? `<button class="small" data-act="add">＋ 新增</button>` : ''}</div>
@@ -1385,7 +1413,7 @@ function recordForm(k, c, r, preset = {}) {
     const cls = `field${full ? ' full' : ''}`;
     if (lock && f === 'type') return `<div class="${cls}">${lab}<input type="hidden" name="type" value="${lock}"><div class="val">${DEMO_TYPE[lock]}</div></div>`;
     if (lock && ((lock === 'sales' && f === 'salesEmail') || (lock === 'engineer' && f === 'engineerEmail'))) return `<div class="${cls}">${lab}<input type="hidden" name="${f}" value="${esc(me.email)}"><div class="val">${esc(salesLabel(me.email))}</div></div>`;
-    if (type === 'textarea') return `<div class="${cls}">${lab}<textarea name="${f}" rows="4">${esc(cur[f])}</textarea></div>`;
+    if (type === 'textarea') return `<div class="${cls}">${lab}${k === 'demos' && f === 'content' ? richBar() : ''}<textarea name="${f}" rows="${k === 'demos' && f === 'content' ? 8 : 4}">${esc(cur[f])}</textarea></div>`;
     if (type === 'date') return `<div class="${cls}">${lab}<input type="date" name="${f}" value="${esc(cur[f])}"></div>`;
     if (type === 'time') return `<div class="${cls}">${lab}${timeInput(f, cur[f])}</div>`;
     if (type === 'sched') {
@@ -2227,7 +2255,7 @@ function scheduleDetail(x) {
     <div class="grid">${f('區域', x.region)}${f('業務', salesLabel(x.salesEmail))}${f('工程師', salesLabel(x.engineerEmail))}${lv && !x.place ? '' : `<div class="field"><label>地點</label><div class="val">${mapLink(x.place)}</div></div>`}
       ${lv && !x.url ? '' : `<div class="field full"><label>網址</label><div class="val">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a>` : '<span class="muted">—</span>'}</div></div>`}
       ${SCHED_CUST.some(([k]) => x[k]) ? SCHED_CUST.map(([k, t]) => f(t, x[k])).join('') : ''}
-      ${lv && !x.content ? '' : `<div class="field full"><label>內容</label><div class="val" style="white-space:pre-wrap">${esc(x.content) || '<span class="muted">—</span>'}</div></div>`}
+      ${lv && !x.content ? '' : `<div class="field full"><label>內容</label><div class="val" style="white-space:pre-wrap">${richText(x.content) || '<span class="muted">—</span>'}</div></div>`}
       ${f('建立者', salesLabel(x.createdBy))}</div>
     <div class="row-actions" style="margin-top:24px;justify-content:flex-end">
       ${x.customerId && customers.has(x.customerId) ? '<button class="ghost" data-a="open">開啟客戶</button>' : (isAdmin() && !x._private ? '<button class="accent" data-a="conv">轉為潛在客戶</button>' : '')}
@@ -2285,7 +2313,7 @@ const SCHED_LABELS = [
 ];
 function scheduleToCustomer(x) {
   const out = { status: 'potential', region: x.region || '', salesEmail: x.salesEmail || '' };
-  for (const line of String(x.content || '').split('\n')) {
+  for (const line of unmark(x.content).split('\n')) {
     const m = line.match(/^\s*([^：:]{1,12})\s*[：:]\s*(.+?)\s*$/);
     if (!m) continue;
     const hit = SCHED_LABELS.find(([, labels]) => labels.some(l => l.toLowerCase() === m[1].trim().toLowerCase()));
@@ -2329,7 +2357,7 @@ function scheduleForm(r, preset = {}) {
       <div class="field full leaveHide"><label>地點</label><input name="place" value="${esc(cur.place || '')}"></div>
       <div class="field full leaveHide"><label>網址</label><input name="url" type="url" value="${esc(cur.url || '')}" placeholder="https://"></div>
       ${SCHED_CUST.map(([k, t]) => `<div class="field schedCust"><label>${t}</label><input name="${k}" value="${esc(cur[k] || '')}"${k === 'email' ? ' type="email"' : ''}></div>`).join('')}
-      <div class="field full leaveHide"><label>內容</label><textarea name="content" rows="8" placeholder="客戶名稱、聯絡窗口、電話、備註…">${esc(cur.content || '')}</textarea></div>
+      <div class="field full leaveHide"><label>內容</label>${richBar()}<textarea name="content" rows="8" placeholder="客戶名稱、聯絡窗口、電話、備註…">${esc(cur.content || '')}</textarea></div>
       <div class="field full">
         <div class="checks"><label><input type="checkbox" name="private" ${cur._private ? 'checked' : ''} ${!isNew && !r._private && r.createdBy !== me.email ? 'disabled' : ''}>🔒 私人行程（只有自己看得到；不寄信、不通知、不同步 Google 日曆）</label></div>
         ${!isNew && !r._private && isAdmin() ? `<div class="field" style="max-width:360px;margin-bottom:10px"><label>建立者（管理者可改）</label><select name="__creator">${userOptions(['sales', 'manager', 'engineer', 'admin'], r.createdBy)}</select></div>` : ''}
@@ -2501,7 +2529,7 @@ async function viewRecords() {
     if (f === 'files') return `<td class="files">${(r.files || []).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join('') || '—'}</td>`;
     if (f === 'link' && r.link) return `<td><a href="${esc(r.link)}" target="_blank" rel="noopener">開啟</a></td>`;
     const v = fn ? fn(r) : r[f];
-    return `<td class="${wrap ? 'wrap' : ['status', 'ticketNo', 'opportunity', 'period'].includes(f) ? 'nw' : ''}">${esc(v) || '—'}</td>`;
+    return `<td class="${wrap ? 'wrap' : ['status', 'ticketNo', 'opportunity', 'period'].includes(f) ? 'nw' : ''}">${(wrap ? richText(v) : esc(v)) || '—'}</td>`;
   };
   const isAll = recsUI.ym === 'all';
   const [y, m] = isAll ? [0, 0] : recsUI.ym.split('-').map(Number);
